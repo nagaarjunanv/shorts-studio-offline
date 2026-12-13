@@ -16,10 +16,23 @@ android {
         versionName = "1.0.0-offline"
     }
 
+    signingConfigs {
+        create("release") {
+            val ks = System.getenv("KEYSTORE_FILE")
+            if (!ks.isNullOrBlank() && file(ks).exists()) {
+                storeFile = file(ks)
+                storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "shorts1234"
+                keyAlias = System.getenv("KEY_ALIAS") ?: "shorts"
+                keyPassword = System.getenv("KEY_PASSWORD") ?: "shorts1234"
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
