@@ -10,6 +10,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -17,15 +18,22 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
 import com.shortsgen.offline.model.AspectRatioOption
+import com.shortsgen.offline.model.AudienceNiche
 import com.shortsgen.offline.model.ClipDurationPreset
 import com.shortsgen.offline.model.GeneratedShort
 import com.shortsgen.offline.model.PipelineStage
 import com.shortsgen.offline.ui.OfflineShortsUiState
 import com.shortsgen.offline.ui.OfflineShortsViewModel
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -59,7 +67,7 @@ fun OfflineShortsApp(vm: OfflineShortsViewModel) {
                     Column {
                         Text("Shorts Studio Offline", fontWeight = FontWeight.Bold)
                         Text(
-                            "Zero API Keys • Unlimited • 100% On-Device",
+                            "Zero API • Multi-Signal Ranker • On-Device Media3",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -125,7 +133,7 @@ fun CreateScreen(state: OfflineShortsUiState, vm: OfflineShortsViewModel) {
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("1. Pick Video (Runs Offline)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text("1. Pick Video (Runs 100% Offline)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Button(
                         onClick = {
                             videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
@@ -143,8 +151,26 @@ fun CreateScreen(state: OfflineShortsUiState, vm: OfflineShortsViewModel) {
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("2. Clip & Aspect Settings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text("Number of Clips: ${state.numClips}")
+                    Text("2. Self-Audience & Scoring Niche", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(AudienceNiche.entries) { niche ->
+                            FilterChip(
+                                selected = state.audienceNiche == niche,
+                                onClick = { vm.updateAudienceNiche(niche) },
+                                label = { Text(niche.label) }
+                            )
+                        }
+                    }
+                    Text(state.audienceNiche.description, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("3. Clip & Aspect Settings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text("Number of Ranked Clips: ${state.numClips}")
                     Slider(
                         value = state.numClips.toFloat(),
                         onValueChange = { vm.updateNumClips(it.toInt()) },
@@ -152,7 +178,7 @@ fun CreateScreen(state: OfflineShortsUiState, vm: OfflineShortsViewModel) {
                         steps = 3
                     )
 
-                    Text("Clip Duration", style = MaterialTheme.typography.labelLarge)
+                    Text("Target Duration", style = MaterialTheme.typography.labelLarge)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ClipDurationPreset.entries.forEach { preset ->
                             FilterChip(
@@ -219,7 +245,7 @@ fun CreateScreen(state: OfflineShortsUiState, vm: OfflineShortsViewModel) {
             ) {
                 Icon(Icons.Default.MovieCreation, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text("Generate Shorts Offline (Unlimited)")
+                Text("Analyze, Rank & Render Offline")
             }
         }
     }
@@ -238,7 +264,15 @@ fun ClipsScreen(state: OfflineShortsUiState, vm: OfflineShortsViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         items(state.generatedShorts, key = { it.id }) { clip ->
-            ClipResultCard(clip, onShare = { vm.shareClip(clip) }, onSave = { vm.saveClipToGallery(clip) })
+            ClipResultCard(
+                clip = clip,
+                isPreviewing = state.previewingClipId == clip.id,
+                onTogglePreview = { vm.togglePreview(clip.id) },
+                onTrimStart = { delta -> vm.retrimClip(clip, delta, 0.0) },
+                onTrimEnd = { delta -> vm.retrimClip(clip, 0.0, delta) },
+                onShare = { vm.shareClip(clip) },
+                onSave = { vm.saveClipToGallery(clip) }
+            )
         }
     }
 }
@@ -246,6 +280,10 @@ fun ClipsScreen(state: OfflineShortsUiState, vm: OfflineShortsViewModel) {
 @Composable
 fun ClipResultCard(
     clip: GeneratedShort,
+    isPreviewing: Boolean,
+    onTogglePreview: () -> Unit,
+    onTrimStart: (Double) -> Unit,
+    onTrimEnd: (Double) -> Unit,
     onShare: () -> Unit,
     onSave: () -> Unit
 ) {
@@ -256,28 +294,83 @@ fun ClipResultCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(clip.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text(
+                    "#${clip.rank} ${clip.title}",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
                 AssistChip(onClick = {}, label = { Text("Score ${clip.viralScore}/100") })
             }
-            Text("Why picked: ${clip.peakReason}", style = MaterialTheme.typography.bodySmall)
+
+            Text(clip.peakReason, style = MaterialTheme.typography.bodySmall)
+
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                item { AssistChip(onClick = {}, label = { Text("Hook ${clip.breakdown.hookScore}") }) }
+                item { AssistChip(onClick = {}, label = { Text("Energy ${clip.breakdown.energyScore}") }) }
+                item { AssistChip(onClick = {}, label = { Text("Pacing ${clip.breakdown.pacingScore}") }) }
+                item { AssistChip(onClick = {}, label = { Text("Motion ${clip.breakdown.motionScore}") }) }
+            }
+
             Text(
                 "Window: ${"%.1f".format(clip.startTimeSec)}s – ${"%.1f".format(clip.endTimeSec)}s",
                 style = MaterialTheme.typography.labelSmall
             )
+
+            if (isPreviewing) {
+                InlineExoPreview(mp4Path = clip.outputMp4Path)
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(onClick = { onTrimStart(-2.0) }) { Text("-2s Start") }
+                TextButton(onClick = { onTrimStart(2.0) }) { Text("+2s Start") }
+                TextButton(onClick = { onTrimEnd(-2.0) }) { Text("-2s End") }
+                TextButton(onClick = { onTrimEnd(2.0) }) { Text("+2s End") }
+            }
+
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onTogglePreview, modifier = Modifier.weight(1f)) {
+                    Icon(if (isPreviewing) Icons.Default.Stop else Icons.Default.PlayArrow, contentDescription = null)
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (isPreviewing) "Hide" else "Preview")
+                }
                 OutlinedButton(onClick = onSave, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Default.Download, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Save MP4")
+                    Spacer(Modifier.width(4.dp))
+                    Text("Save")
                 }
                 Button(onClick = onShare, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Default.Share, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(4.dp))
                     Text("Share")
                 }
             }
         }
     }
+}
+
+@Composable
+fun InlineExoPreview(mp4Path: String) {
+    val context = LocalContext.current
+    val player = remember(mp4Path) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(Uri.fromFile(File(mp4Path))))
+            prepare()
+            playWhenReady = true
+        }
+    }
+    DisposableEffect(mp4Path) {
+        onDispose { player.release() }
+    }
+    AndroidView(
+        factory = { ctx ->
+            PlayerView(ctx).apply {
+                this.player = player
+                useController = true
+            }
+        },
+        modifier = Modifier.fillMaxWidth().height(260.dp)
+    )
 }
 
 @Composable
@@ -289,11 +382,11 @@ fun TrustScreen() {
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("100% Offline & API-Free", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text("• No INTERNET permission in AndroidManifest.xml — your videos never leave your phone.", style = MaterialTheme.typography.bodySmall)
+                    Text("100% Offline & Multi-Signal Accuracy", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("• No INTERNET permission in AndroidManifest.xml — zero data leaves your phone.", style = MaterialTheme.typography.bodySmall)
                     Text("• Zero API keys, zero usage caps, zero subscriptions, zero watermarks.", style = MaterialTheme.typography.bodySmall)
-                    Text("• Uses on-device Android MediaCodec RMS energy + hook-peak detection and Media3 9:16 rendering.", style = MaterialTheme.typography.bodySmall)
-                    Text("• Open-source MIT license.", style = MaterialTheme.typography.bodySmall)
+                    Text("• Combines 4 offline signals: 3s Hook Delta, Vocal Energy, Active Pacing, and Visual Motion + Silence-Valley Boundary Snapping.", style = MaterialTheme.typography.bodySmall)
+                    Text("• Self-Audience Niche presets tune weights for Podcast, Comedy, Gaming, or Facts.", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }

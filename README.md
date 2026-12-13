@@ -1,16 +1,9 @@
-# Shorts Studio Offline (100% No-API Android APK)
+# Shorts Studio Offline V2 (100% No-API Android APK)
 
-A completely **offline, API-free, unlimited** Android Shorts generator inspired by `AI-Youtube-Shorts-Generator`.
+A completely **offline, API-free, unlimited** Android Shorts generator combining the best open-source clipping heuristics (`AI-Youtube-Shorts-Generator`, `PeakCut`, `oneclip`) into a standalone on-device app.
 
-## Why Zero-API?
-- **No API keys, no rate limits, no per-minute quotas.**
-- **No `INTERNET` permission** in `AndroidManifest.xml` — works in Airplane Mode and keeps your videos 100% private.
-- **On-Device Pipeline**:
-  1. `OfflineAudioAnalyzer`: Decodes audio locally with `MediaExtractor` + `MediaCodec` to compute 1-second RMS energy and peak spikes.
-  2. `OfflineHighlightScorer`: Ranks candidate windows on 3s opening hook jump, vocal energy, dynamic peaks, and low dead-air ratio, then deduplicates `>50%` overlaps.
-  3. `OnDeviceMediaProcessor`: Trims and crops to `9:16`, `1:1`, or `4:5` locally using Android `Media3 Transformer`.
-
-## Build the APK
-1. Push this folder to a GitHub repository (or open in Android Studio).
-2. Run **Actions → Build Offline Android APK → Run workflow**.
-3. Download `AI-Shorts-Offline-Debug-APK` or `AI-Shorts-Offline-Release-APK`.
+## What Makes V2 More Accurate
+1. **Self-Audience Niche Tuning**: Choose *Podcast / Talking*, *Comedy / Reactions*, *Gaming / High Energy*, or *Facts / Tutorial* to automatically re-weight scoring signals.
+2. **4-Signal Virality Ranker**: Scores every window (`50–99`) on **Hook Delta** (first 3s jump), **Vocal Energy**, **Active Pacing**, and **Visual Motion / Scene Cuts** (`MediaMetadataRetriever` frame diff).
+3. **Silence-Valley Boundary Snapping**: Snaps clip start/end points to the quietest nearby pause (`±3s`) so clips don't cut mid-sentence.
+4. **In-App ExoPlayer Preview & Fine-Trim**: Preview ranked `#1–#5` clips inside the app and nudge `-2s/+2s` Start/End before saving or sharing.

@@ -11,11 +11,13 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.shortsgen.offline.model.AspectRatioOption
+import com.shortsgen.offline.model.AudienceNiche
 import com.shortsgen.offline.model.ClipDurationPreset
 import com.shortsgen.offline.model.GeneratedShort
 import com.shortsgen.offline.model.PipelineStage
 import com.shortsgen.offline.pipeline.OfflineAudioAnalyzer
 import com.shortsgen.offline.pipeline.OfflineHighlightScorer
+import com.shortsgen.offline.pipeline.OfflineVideoMotionAnalyzer
 import com.shortsgen.offline.pipeline.OnDeviceMediaProcessor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,14 +36,17 @@ data class OfflineShortsUiState(
     val numClips: Int = 3,
     val durationPreset: ClipDurationPreset = ClipDurationPreset.MEDIUM_35S,
     val aspectRatio: AspectRatioOption = AspectRatioOption.VERTICAL_9_16,
+    val audienceNiche: AudienceNiche = AudienceNiche.PODCAST_TALKING,
     val stage: PipelineStage = PipelineStage.IDLE,
     val statusMessage: String = "",
     val errorMessage: String? = null,
-    val generatedShorts: List<GeneratedShort> = emptyList()
+    val generatedShorts: List<GeneratedShort> = emptyList(),
+    val previewingClipId: String? = null
 )
 
 class OfflineShortsViewModel(application: Application) : AndroidViewModel(application) {
     private val audioAnalyzer = OfflineAudioAnalyzer(application)
+    private val motionAnalyzer = OfflineVideoMotionAnalyzer(application)
     private val mediaProcessor = OnDeviceMediaProcessor(application)
 
     private val _uiState = MutableStateFlow(OfflineShortsUiState())
@@ -67,6 +72,16 @@ class OfflineShortsViewModel(application: Application) : AndroidViewModel(applic
         _uiState.update { it.copy(aspectRatio = ratio) }
     }
 
+    fun updateAudienceNiche(niche: AudienceNiche) {
+        _uiState.update { it.copy(audienceNiche = niche) }
+    }
+
+    fun togglePreview(clipId: String) {
+        _uiState.update {
+            it.copy(previewingClipId = if (it.previewingClipId == clipId) null else clipId)
+        }
+    }
+
     fun startOfflineGeneration() {
         val state = _uiState.value
         val videoUri = state.sourceUri ?: run {
@@ -82,7 +97,7 @@ class OfflineShortsViewModel(application: Application) : AndroidViewModel(applic
                 _uiState.update {
                     it.copy(
                         stage = PipelineStage.SCANNING_AUDIO,
-                        statusMessage = "Analyzing audio energy peaks locally (0 API calls)...",
+                        statusMessage = "Scanning audio energy & silence valleys...",
                         errorMessage = null
                     )
                 }
@@ -90,15 +105,25 @@ class OfflineShortsViewModel(application: Application) : AndroidViewModel(applic
 
                 _uiState.update {
                     it.copy(
+                        stage = PipelineStage.ANALYZING_MOTION,
+                        statusMessage = "Analyzing visual motion & scene cuts..."
+                    )
+                }
+                val motionMap = motionAnalyzer.computeMotionBySecond(videoUri, durationSec)
+
+                _uiState.update {
+                    it.copy(
                         stage = PipelineStage.SCORING_CLIPS,
-                        statusMessage = "Scoring hooks, vocal energy & pacing..."
+                        statusMessage = "Ranking clips for ${state.audienceNiche.label}..."
                     )
                 }
                 val highlights = OfflineHighlightScorer.selectHighlights(
                     buckets = buckets,
+                    motionBySecond = motionMap,
                     totalDurationSec = durationSec,
                     clipDurationSec = state.durationPreset.seconds,
-                    numClips = state.numClips
+                    numClips = state.numClips,
+                    niche = state.audienceNiche
                 )
                 if (highlights.isEmpty()) error("Video is too short or silent.")
 
@@ -107,10 +132,10 @@ class OfflineShortsViewModel(application: Application) : AndroidViewModel(applic
                     _uiState.update {
                         it.copy(
                             stage = PipelineStage.RENDERING_CLIPS,
-                            statusMessage = "Rendering clip ${idx + 1}/${highlights.size}: ${h.title}"
+                            statusMessage = "Rendering #${h.rank} (${idx + 1}/${highlights.size}): ${h.title}"
                         )
                     }
-                    val outFile = File(workDir, "short_${idx + 1}_${System.currentTimeMillis()}.mp4")
+                    val outFile = File(workDir, "short_rank${h.rank}_${System.currentTimeMillis()}.mp4")
                     mediaProcessor.renderVerticalClip(
                         sourceUri = videoUri,
                         startTimeSec = h.startTimeSec,
@@ -121,11 +146,14 @@ class OfflineShortsViewModel(application: Application) : AndroidViewModel(applic
                     rendered.add(
                         GeneratedShort(
                             id = UUID.randomUUID().toString(),
+                            rank = h.rank,
                             title = h.title,
                             startTimeSec = h.startTimeSec,
                             endTimeSec = h.endTimeSec,
                             viralScore = h.score,
+                            audienceLabel = h.audienceLabel,
                             peakReason = h.peakReason,
+                            breakdown = h.breakdown,
                             outputMp4Path = outFile.absolutePath
                         )
                     )
@@ -134,7 +162,7 @@ class OfflineShortsViewModel(application: Application) : AndroidViewModel(applic
                 _uiState.update {
                     it.copy(
                         stage = PipelineStage.COMPLETED,
-                        statusMessage = "Created ${rendered.size} Shorts 100% offline!",
+                        statusMessage = "Ranked & rendered ${rendered.size} Shorts!",
                         generatedShorts = rendered,
                         selectedTab = 1
                     )
@@ -150,6 +178,35 @@ class OfflineShortsViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    fun retrimClip(short: GeneratedShort, deltaStartSec: Double, deltaEndSec: Double) {
+        val sourceUri = _uiState.value.sourceUri ?: return
+        val newStart = (short.startTimeSec + deltaStartSec).coerceAtLeast(0.0)
+        val newEnd = (short.endTimeSec + deltaEndSec).coerceAtLeast(newStart + 5.0)
+        viewModelScope.launch {
+            runCatching {
+                val app = getApplication<Application>()
+                val workDir = File(app.filesDir, "shorts").apply { mkdirs() }
+                val outFile = File(workDir, "short_rank${short.rank}_trimmed_${System.currentTimeMillis()}.mp4")
+                mediaProcessor.renderVerticalClip(
+                    sourceUri = sourceUri,
+                    startTimeSec = newStart,
+                    endTimeSec = newEnd,
+                    aspectRatio = _uiState.value.aspectRatio,
+                    outputFile = outFile
+                )
+                _uiState.update { state ->
+                    state.copy(
+                        generatedShorts = state.generatedShorts.map {
+                            if (it.id == short.id) {
+                                it.copy(startTimeSec = newStart, endTimeSec = newEnd, outputMp4Path = outFile.absolutePath)
+                            } else it
+                        }
+                    )
+                }
+            }
+        }
+    }
+
     fun shareClip(short: GeneratedShort) {
         val app = getApplication<Application>()
         val file = File(short.outputMp4Path)
@@ -158,7 +215,7 @@ class OfflineShortsViewModel(application: Application) : AndroidViewModel(applic
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "video/mp4"
             putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_TEXT, short.title)
+            putExtra(Intent.EXTRA_TEXT, "#${short.rank} ${short.title} (Score ${short.viralScore}/100)")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         app.startActivity(Intent.createChooser(intent, "Share Short").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -172,7 +229,7 @@ class OfflineShortsViewModel(application: Application) : AndroidViewModel(applic
                     val src = File(short.outputMp4Path)
                     val safeName = short.title.replace(Regex("[^A-Za-z0-9_-]"), "_").take(30)
                     val values = ContentValues().apply {
-                        put(MediaStore.Video.Media.DISPLAY_NAME, "${safeName}.mp4")
+                        put(MediaStore.Video.Media.DISPLAY_NAME, "Rank${short.rank}_${safeName}.mp4")
                         put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                             put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/AIShortsOffline")

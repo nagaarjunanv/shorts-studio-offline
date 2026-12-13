@@ -12,15 +12,15 @@ android {
         applicationId = "com.shortsgen.offline"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0-offline"
+        versionCode = 2
+        versionName = "2.0.0-offline"
     }
 
     signingConfigs {
         create("release") {
-            val ks = System.getenv("KEYSTORE_FILE")
-            if (!ks.isNullOrBlank() && file(ks).exists()) {
-                storeFile = file(ks)
+            val ksPath = System.getenv("KEYSTORE_FILE")
+            if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
+                storeFile = file(ksPath)
                 storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "shorts1234"
                 keyAlias = System.getenv("KEY_ALIAS") ?: "shorts"
                 keyPassword = System.getenv("KEY_PASSWORD") ?: "shorts1234"
@@ -78,7 +78,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
 
-    // Media3 (On-device audio extraction, 9:16 cropping, and MP4 export - Zero API)
     val media3Version = "1.5.1"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-ui:$media3Version")

@@ -8,13 +8,12 @@ import android.net.Uri
 import com.shortsgen.offline.model.EnergyBucket
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
- * 100% offline, zero-API audio energy & speech-activity analyzer using Android MediaExtractor + MediaCodec.
- * Scans 1-second buckets for RMS loudness, dynamic spikes, and active speech vs. dead air.
+ * 100% offline audio energy & silence-valley analyzer using MediaExtractor + MediaCodec.
  */
 class OfflineAudioAnalyzer(private val context: Context) {
 
@@ -44,9 +43,6 @@ class OfflineAudioAnalyzer(private val context: Context) {
                 audioFormat.getLong(MediaFormat.KEY_DURATION)
             } else 0L
             val totalDurationSec = (durationUs / 1_000_000.0).coerceAtLeast(1.0)
-            val sampleRate = if (audioFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                audioFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-            } else 44100
             val channels = if (audioFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                 audioFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
             } else 1
@@ -71,8 +67,7 @@ class OfflineAudioAnalyzer(private val context: Context) {
                             codec.queueInputBuffer(inIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputDone = true
                         } else {
-                            val pts = extractor.sampleTime
-                            codec.queueInputBuffer(inIndex, 0, sampleSize, pts, 0)
+                            codec.queueInputBuffer(inIndex, 0, sampleSize, extractor.sampleTime, 0)
                             extractor.advance()
                         }
                     }
@@ -93,7 +88,7 @@ class OfflineAudioAnalyzer(private val context: Context) {
                             if (i % channels == 0) {
                                 stats[0] += sample * sample
                                 stats[1] += 1.0
-                                val absVal = kotlin.math.abs(sample)
+                                val absVal = abs(sample)
                                 if (absVal > stats[2]) stats[2] = absVal
                             }
                             i++
@@ -110,7 +105,7 @@ class OfflineAudioAnalyzer(private val context: Context) {
             codec.release()
             extractor.release()
 
-            val maxBucket = (bucketMap.keys.maxOrNull() ?: totalDurationSec.toInt())
+            val maxBucket = bucketMap.keys.maxOrNull() ?: totalDurationSec.toInt()
             val buckets = (0..maxBucket).map { sec ->
                 val stats = bucketMap[sec]
                 val rms = if (stats != null && stats[1] > 0.0) sqrt(stats[0] / stats[1]) else 0.0
